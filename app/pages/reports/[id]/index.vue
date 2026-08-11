@@ -46,15 +46,61 @@ async function saveMeta() {
 
 // --- subjects ---
 const newSubject = reactive({ name: '', provider: '', grade: '' })
-async function addSubject() {
+async function addSubject(items?: Array<{ title: string, detail: string | null }>) {
   if (!newSubject.name.trim()) return
   const maxOrder = Math.max(0, ...(report.value?.subjects.map(s => s.sortOrder) ?? []))
-  await $fetch('/api/subjects', {
+  const subject = await $fetch<{ id: number }>('/api/subjects', {
     method: 'POST',
     body: { reportId, ...newSubject, sortOrder: maxOrder + 1 }
   })
+  if (items?.length) {
+    for (const [idx, item] of items.entries()) {
+      await $fetch('/api/items', {
+        method: 'POST',
+        body: { subjectId: subject.id, title: item.title, detail: item.detail, sortOrder: idx }
+      })
+    }
+  }
   Object.assign(newSubject, { name: '', provider: '', grade: '' })
   await refresh()
+}
+
+// --- AI ---
+const suggesting = ref(false)
+async function suggestSubject() {
+  if (!newSubject.name.trim() || suggesting.value) return
+  suggesting.value = true
+  try {
+    const { items } = await $fetch<{ items: Array<{ title: string, detail: string | null }> }>(
+      '/api/ai/suggest-subject',
+      { method: 'POST', body: { reportId, subjectName: newSubject.name, provider: newSubject.provider } }
+    )
+    await addSubject(items)
+    toast.add({ title: 'Subject added with AI suggestions', description: 'Review and edit the items — AI output is a draft.' })
+  } catch (e: any) {
+    toast.add({ title: 'AI suggestion failed', description: e?.data?.statusMessage ?? 'Please try again.', color: 'error' })
+  } finally {
+    suggesting.value = false
+  }
+}
+
+const filling = ref(false)
+const fillConfirmOpen = ref(false)
+async function fillReport() {
+  fillConfirmOpen.value = false
+  filling.value = true
+  try {
+    const { applied } = await $fetch<{ applied: number }>('/api/ai/fill-report', {
+      method: 'POST',
+      body: { reportId }
+    })
+    await refresh()
+    toast.add({ title: `Updated ${applied} items for ${report.value?.quarter}`, description: 'Review the details — AI output is a draft.' })
+  } catch (e: any) {
+    toast.add({ title: 'AI fill failed', description: e?.data?.statusMessage ?? 'Please try again.', color: 'error' })
+  } finally {
+    filling.value = false
+  }
 }
 async function saveSubject(s: Subject) {
   await $fetch(`/api/subjects/${s.id}`, {
@@ -104,9 +150,20 @@ async function deleteItem(i: Item) {
           {{ report.child.name }} — {{ report.quarter }} {{ report.schoolYear }}
         </h1>
       </div>
-      <UButton icon="i-lucide-printer" color="neutral" variant="outline" :to="`/reports/${report.id}/print`">
-        Print / PDF
-      </UButton>
+      <div class="flex gap-2">
+        <UButton
+          icon="i-lucide-sparkles"
+          color="primary"
+          variant="soft"
+          :loading="filling"
+          @click="fillConfirmOpen = true"
+        >
+          Fill {{ report.quarter }} items with AI
+        </UButton>
+        <UButton icon="i-lucide-printer" color="neutral" variant="outline" :to="`/reports/${report.id}/print`">
+          Print / PDF
+        </UButton>
+      </div>
     </div>
 
     <!-- Meta -->
@@ -182,7 +239,38 @@ async function deleteItem(i: Item) {
           <UInput v-model="newSubject.grade" placeholder="A+" class="w-full" />
         </UFormField>
         <UButton type="submit" icon="i-lucide-plus" class="mb-0.5">Add Subject</UButton>
+        <UButton
+          type="button"
+          icon="i-lucide-sparkles"
+          variant="soft"
+          class="mb-0.5"
+          :loading="suggesting"
+          :disabled="!newSubject.name.trim()"
+          @click="suggestSubject"
+        >
+          Add with AI items
+        </UButton>
       </form>
+      <p class="text-xs text-muted mt-2">
+        "Add with AI items" looks up the curriculum online and drafts {{ report.quarter }} line items — always review before submitting.
+      </p>
     </UCard>
+
+    <!-- Fill report confirm -->
+    <UModal v-model:open="fillConfirmOpen" title="Fill items with AI">
+      <template #body>
+        <div class="space-y-4">
+          <p class="text-sm">
+            AI will look up each curriculum and rewrite every item's progress note to fit
+            <strong>{{ report.quarter }} {{ report.schoolYear }}</strong> (e.g. page ranges scaled to the quarter).
+            Existing details will be overwritten. This can take up to a minute.
+          </p>
+          <div class="flex justify-end gap-2">
+            <UButton color="neutral" variant="ghost" @click="fillConfirmOpen = false">Cancel</UButton>
+            <UButton icon="i-lucide-sparkles" @click="fillReport">Fill items</UButton>
+          </div>
+        </div>
+      </template>
+    </UModal>
   </div>
 </template>
